@@ -1052,6 +1052,15 @@ impl KnowledgeGraph {
     /// This is the "Graceful Epistemic Degradation" mechanism: topological
     /// accuracy is maintained during the active epoch, while epistemic mass
     /// is conserved across historical compactions.
+    /// Build a `KnowledgeGraph` exclusively from gate-authorized claims (ADR 004 §8).
+    pub fn build_from_authorized(
+        authorized: &[crate::auth::AuthorizedClaim],
+        raw_edges: &[RawEpistemicEdge],
+    ) -> Self {
+        let claims: Vec<Claim> = authorized.iter().map(|a| a.claim().clone()).collect();
+        Self::build_from_claims(&claims, raw_edges)
+    }
+
     pub fn build_from_claims(claims: &[Claim], raw_edges: &[RawEpistemicEdge]) -> Self {
         let mut graph = Self::new();
 
@@ -2266,6 +2275,21 @@ impl Default for LogOddsBeliefEngine {
             reject_threshold: LogOdds::new(-2197),
             max_contradiction_damping_bps: 5000, // 50% default
         }
+    }
+}
+
+impl LogOddsBeliefEngine {
+    /// Compute belief state exclusively from gate-authorized claims (ADR 004 §8).
+    ///
+    /// Unauthorized claims cannot be passed to this entry point without a compile error.
+    pub fn compute_authorized(
+        &self,
+        authorized: &[crate::auth::AuthorizedClaim],
+        graph: &KnowledgeGraph,
+        reputations: &dyn ReputationTracker,
+    ) -> BeliefState {
+        let claims: Vec<Claim> = authorized.iter().map(|a| a.claim().clone()).collect();
+        self.compute(&claims, graph, reputations)
     }
 }
 
