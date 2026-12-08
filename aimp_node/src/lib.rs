@@ -11,6 +11,7 @@ pub mod decision_engine;
 pub mod epistemic;
 pub mod error;
 pub mod event;
+pub mod group;
 pub mod network;
 pub mod protocol;
 pub mod semantic_topology;
