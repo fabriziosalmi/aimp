@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `ed25519-dalek` 3, `x25519-dalek` 3 and `snow` 0.10, so `curve25519-dalek` moves from 4.1.3 to 5.1.0, past RUSTSEC-2026-0620 (wrong scalar multiplication on the AVX-512 backend, which 4.x reaches only when built on nightly). `snow` now builds only the primitives of the one pattern in use, `Noise_XX_25519_ChaChaPoly_BLAKE2s`: its default set adds AES-GCM, whose `aes` 0.9 needs Rust 1.89. `Identity::new()` draws its 32-byte seed from the OS and builds the key with `SigningKey::from_bytes`, which is what `SigningKey::generate` does; on ed25519-dalek 3 that function takes a rand_core 0.10 RNG, and this crate's `rand` is 0.8. Checked against the previous versions for 64 seeds: the same Ed25519 public key (the node id) and the same signatures, each verified by the other version, the same Noise X25519 public key, and a Noise XX handshake with transport messages between snow 0.9 and 0.10 in both directions.
+
 ## [0.5.1] - 2026-12-08
 
 ### Added

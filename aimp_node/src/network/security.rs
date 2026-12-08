@@ -249,7 +249,7 @@ impl SecureSession {
         let static_key = identity.noise_static_secret.to_bytes();
         let handshake = builder
             .local_private_key(&static_key)
-            .build_initiator()
+            .and_then(|b| b.build_initiator())
             .unwrap();
 
         Self {
@@ -265,7 +265,7 @@ impl SecureSession {
         let static_key = identity.noise_static_secret.to_bytes();
         let handshake = builder
             .local_private_key(&static_key)
-            .build_responder()
+            .and_then(|b| b.build_responder())
             .unwrap();
 
         Self {
