@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-08
+
+### Added
+
+- `DagNode::origin_pubkey`, `DagNode::signing_digest()`, `DagNode::new_signed()`, `DagNode::verify_signature()`, and `MerkleCrdtEngine::append_signed_mutation()` for authenticated DAG replication (#28).
+- `Identity::storage_key_material()` and `Identity::load_or_create()` (0600 permissions on Unix) for persistent node identity across restarts (#28).
+- `SessionManager::process_incoming()` with `IncomingAction` and bounded per-peer pending queue to drive the full 3-step Noise XX handshake over unicast UDP (#28).
+- `GossipNetwork::local_addr()`, `set_peers()`, `add_peer()`, `peers()`, and `send_to()` for unicast Noise peering (#28).
+- `CrdtHandle::get_heads()` and `CrdtHandle::get_diff()`, wired to `OpCode::Ping`, `OpCode::SyncReq`, and a 5-second anti-entropy gossip loop in `aimp_node` (#28).
+- ADR 004: scoped authorization design draft (`aimp_node/docs/adr/004-scoped-authorization.md`) (#26).
+
+### Fixed
+
+- `CrdtActor::Merge` now rejects unsigned or tampered `DagNode`s before updating the arena, persistent store, or quorum tracker (#28).
+- `QuorumManager::observe()` now receives `node.origin_pubkey` instead of `node.signature[..32]`, and `check_equivocation()` scopes checks on signed nodes to the authenticated author's tick so peers cannot frame honest nodes via `vclock` entries (#28).
+- `SessionManager` switches from unsupported `BLAKE3` (which panicked in `snow` with `Pattern(UnsupportedHashType)`) to `Noise_XX_25519_ChaChaPoly_BLAKE2s`, and marks sessions `Invalid` on handshake read/write errors (#28).
+- `Identity` now derives Noise X25519 static keys and `PersistentStore` IKM via `blake3::derive_key` with distinct domain contexts on both `dalek` and `ring` (`fast-crypto`) backends instead of reusing the raw Ed25519 seed (#28).
+- `main.rs` persists `./aimp_state/identity.key` so `aimp.redb` remains decryptable across node restarts (#28).
+- Added `--headless` to `deploy/systemd/aimp-node.service` and non-root `USER aimp` to `Dockerfile` (#28).
+- Updated `snow` (0.9.7), `serde_json` (1.0.157), `tokio` (1.54.1), `rustix` (1.1.6), `block-buffer` (0.12.2), `event-listener` (5.4.2), and `msgpack` (#27, #28); removed unused `futures` and `serde-big-array` dependencies (#28).
+
 ## [0.5.0] - 2026-10-02
 
 ### Changed — BREAKING
