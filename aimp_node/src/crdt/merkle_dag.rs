@@ -144,6 +144,8 @@ pub struct MerkleCrdtEngine {
     pub mutations_since_gc: u64,
     pub gc_threshold: u64,
     pub store: Option<PersistentStore>,
+    /// Pinned DAG node hashes that `compact_history` must never evict (ADR 005 §4).
+    pub pinned: FxHashSet<Hash32>,
     /// Cached merkle root — `None` means heads changed and root needs recomputation.
     cached_root: Option<Hash32>,
 }
@@ -161,8 +163,25 @@ impl MerkleCrdtEngine {
             mutations_since_gc: 0,
             gc_threshold,
             store,
+            pinned: FxHashSet::default(),
             cached_root: None,
         }
+    }
+
+    /// Pin a DAG node hash so `compact_history` will never prune it and `get_vdiff`
+    /// keeps serving it to syncing peers.
+    pub fn pin_node(&mut self, hash: Hash32) {
+        self.pinned.insert(hash);
+    }
+
+    /// Remove a DAG node hash from the pin set.
+    pub fn unpin_node(&mut self, hash: &Hash32) -> bool {
+        self.pinned.remove(hash)
+    }
+
+    /// Returns true iff `hash` is currently pinned.
+    pub fn is_pinned(&self, hash: &Hash32) -> bool {
+        self.pinned.contains(hash)
     }
 
     /// Invalidate the cached merkle root. Must be called whenever heads change.
@@ -263,6 +282,13 @@ impl MerkleCrdtEngine {
             }
         }
 
+        // Preserve all explicitly pinned nodes (e.g. BlobManifests) beyond DAG_HISTORY_DEPTH.
+        for pinned_hash in &self.pinned {
+            if self.arena.contains(pinned_hash) {
+                keep.insert(*pinned_hash);
+            }
+        }
+
         // Sweep: remove nodes not in the keep set from the slab
         let removed = self.arena.retain(&keep);
         if removed > 0 {
@@ -301,6 +327,16 @@ impl MerkleCrdtEngine {
                     queue.push((*p, depth + 1));
                 }
                 deltas.push(node.clone());
+            }
+        }
+
+        // Ensure pinned nodes (such as manifests beyond DAG_HISTORY_DEPTH) remain
+        // discoverable to peers that do not yet list them in `remote_heads`.
+        for pinned_hash in &self.pinned {
+            if !visited.contains(pinned_hash) && !remote_set.contains(pinned_hash) {
+                if let Some(node) = self.arena.get_by_hash(pinned_hash) {
+                    deltas.push(node.clone());
+                }
             }
         }
 
