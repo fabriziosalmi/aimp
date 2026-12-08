@@ -33,6 +33,8 @@ pub enum CrdtMsg {
     },
     /// Request the current Merkle Root
     GetRoot { resp: oneshot::Sender<Hash32> },
+    /// Request the current frontier heads
+    GetHeads { resp: oneshot::Sender<Vec<Hash32>> },
     /// Get nodes for synchronization (Delta-Sync)
     GetDiff {
         remote_heads: Vec<Hash32>,
@@ -234,6 +236,10 @@ impl CrdtActor {
                 CrdtMsg::GetRoot { resp } => {
                     let _ = resp.send(self.engine.get_merkle_root());
                 }
+                CrdtMsg::GetHeads { resp } => {
+                    let heads: Vec<Hash32> = self.engine.heads.iter().copied().collect();
+                    let _ = resp.send(heads);
+                }
                 CrdtMsg::GetDiff { remote_heads, resp } => {
                     let _ = resp.send(self.engine.get_vdiff(remote_heads));
                 }
@@ -304,6 +310,24 @@ impl CrdtHandle {
     pub async fn get_merkle_root(&self) -> Hash32 {
         let (tx, rx) = oneshot::channel();
         let _ = self.tx.send(CrdtMsg::GetRoot { resp: tx }).await;
+        rx.await.expect("Actor died")
+    }
+
+    pub async fn get_heads(&self) -> Vec<Hash32> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.tx.send(CrdtMsg::GetHeads { resp: tx }).await;
+        rx.await.expect("Actor died")
+    }
+
+    pub async fn get_diff(&self, remote_heads: Vec<Hash32>) -> Vec<DagNode> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .tx
+            .send(CrdtMsg::GetDiff {
+                remote_heads,
+                resp: tx,
+            })
+            .await;
         rx.await.expect("Actor died")
     }
 }
