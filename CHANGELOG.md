@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
+### Added
+
+- ADR 005: audience, group encryption, and scoped L3 specification (`aimp_node/docs/adr/005-audience-scoped-l3.md`) (#30).
+- `aimp_node::auth`: `GroupId` (with fail-closed opt-in `GroupId::PUBLIC`), `ResourceId`, `Scope`, `Capability` (`Read`, `Originate`, `Corroborate`, `Aggregate`, `Delegate`), `CapabilitySet`, closed `Constraint` enum, `EpochCertificate` (binding ephemeral Ed25519 signing key and X25519 `encryption_pubkey`), `EpochBoundary`, `SignedEpistemicEdge`, `AuthorizationGate`, and order-independent `EpochAuthSet` with strict 5-dimension attenuation (#31).
+- Type-level authorization gate in `aimp_node::epistemic`: `AuthorizedClaim`, `KnowledgeGraph::build_from_authorized()`, and `LogOddsBeliefEngine::compute_authorized()` (#31).
+- `aimp_node::group`: `GroupEpochKey`, signed `GroupKeyBundle` using RFC 9180 HPKE (`hpke` 0.15 with `X25519HkdfSha256`, `HkdfSha256`, `ChaCha20Poly1305`), `EncryptedPayload` with AEAD AAD binding `(group_id, epoch, origin_pubkey, parents_hash)`, and `ScopedEpistemicDomain` isolating keys, reputation, SimHash auto-edges, and belief formation per `GroupId` (#33).
+- `aimp_node::blob` and DAG pinning: `MerkleCrdtEngine::pin_node()` / `unpin_node()` / `is_pinned()` preserved across `compact_history()` and `get_vdiff()`, encrypted `BlobManifest`, content-addressed `BlobStore` with `gc_unpinned()`, and Noise XX framed TCP bulk fetch (`BlobTcpServer`, `BlobTcpClient`) (#34).
+
 ### Security
 
-- `ed25519-dalek` 3, `x25519-dalek` 3 and `snow` 0.10, so `curve25519-dalek` moves from 4.1.3 to 5.1.0, past RUSTSEC-2026-0620 (wrong scalar multiplication on the AVX-512 backend, which 4.x reaches only when built on nightly). `snow` now builds only the primitives of the one pattern in use, `Noise_XX_25519_ChaChaPoly_BLAKE2s`: its default set adds AES-GCM, whose `aes` 0.9 needs Rust 1.89. `Identity::new()` draws its 32-byte seed from the OS and builds the key with `SigningKey::from_bytes`, which is what `SigningKey::generate` does; on ed25519-dalek 3 that function takes a rand_core 0.10 RNG, and this crate's `rand` is 0.8. Checked against the previous versions for 64 seeds: the same Ed25519 public key (the node id) and the same signatures, each verified by the other version, the same Noise X25519 public key, and a Noise XX handshake with transport messages between snow 0.9 and 0.10 in both directions.
+- `ed25519-dalek` 3, `x25519-dalek` 3 and `snow` 0.10, so `curve25519-dalek` moves from 4.1.3 to 5.1.0, past RUSTSEC-2026-0620 (wrong scalar multiplication on the AVX-512 backend, which 4.x reaches only when built on nightly). `snow` now builds only the primitives of the one pattern in use, `Noise_XX_25519_ChaChaPoly_BLAKE2s`: its default set adds AES-GCM, whose `aes` 0.9 needs Rust 1.89. `Identity::new()` draws its 32-byte seed from the OS and builds the key with `SigningKey::from_bytes`, which is what `SigningKey::generate` does; on ed25519-dalek 3 that function takes a rand_core 0.10 RNG, and this crate's `rand` is 0.8. Checked against the previous versions for 64 seeds: the same Ed25519 public key (the node id) and the same signatures, each verified by the other version, the same Noise X25519 public key, and a Noise XX handshake with transport messages between snow 0.9 and 0.10 in both directions (#32).
 
 ## [0.5.1] - 2026-12-08
 

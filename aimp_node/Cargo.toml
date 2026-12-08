@@ -1,6 +1,6 @@
 [package]
 name = "aimp_node"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 authors = ["AIMP Protocol Contributors"]
 description = "Reference implementation of the AI Mesh Protocol (Merkle-CRDT, Epoch GC)"
