@@ -12,8 +12,9 @@ use tokio::sync::Semaphore;
 use crate::config;
 use crate::crypto::{Identity, SecurityFirewall};
 use crate::error::AimpResult;
-use crate::network::security::SessionManager;
+use crate::network::security::{IncomingAction, SessionManager};
 use crate::protocol::{AimpData, AimpEnvelope, ProtocolParser};
+use tokio::sync::RwLock;
 
 /// Per-peer rate limiting state using an integer-based token bucket.
 ///
@@ -78,6 +79,7 @@ pub struct GossipNetwork {
     peer_rate_limit: u64,
     peer_rate_burst: u64,
     noise_required: bool,
+    peers: Arc<RwLock<Vec<SocketAddr>>>,
 }
 
 impl GossipNetwork {
@@ -92,10 +94,11 @@ impl GossipNetwork {
         let addr = format!("0.0.0.0:{}", port);
         let socket = UdpSocket::bind(&addr).await?;
         socket.set_broadcast(true)?;
+        let bound_port = socket.local_addr()?.port();
 
         Ok(GossipNetwork {
             socket: Arc::new(socket),
-            port,
+            port: bound_port,
             gossip_filter: GossipFilter::new(config::GOSSIP_LRU_SIZE),
             log_tx,
             identity: identity.clone(),
@@ -106,7 +109,32 @@ impl GossipNetwork {
             peer_rate_limit,
             peer_rate_burst,
             noise_required,
+            peers: Arc::new(RwLock::new(Vec::new())),
         })
+    }
+
+    /// Return the actual bound socket address (useful when binding to port 0 in tests).
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// Replace the configured unicast peer list.
+    pub async fn set_peers(&self, peers: Vec<SocketAddr>) {
+        let mut guard = self.peers.write().await;
+        *guard = peers;
+    }
+
+    /// Add a unicast peer if not already present.
+    pub async fn add_peer(&self, peer: SocketAddr) {
+        let mut guard = self.peers.write().await;
+        if !guard.contains(&peer) {
+            guard.push(peer);
+        }
+    }
+
+    /// Return a snapshot of configured unicast peers.
+    pub async fn peers(&self) -> Vec<SocketAddr> {
+        self.peers.read().await.clone()
     }
 
     /// Integer-based token bucket rate limiter.
@@ -155,6 +183,7 @@ impl GossipNetwork {
             peer_rate_limit: self.peer_rate_limit,
             peer_rate_burst: self.peer_rate_burst,
             noise_required: self.noise_required,
+            peers: self.peers.clone(),
         }
     }
 
@@ -201,18 +230,31 @@ impl GossipNetwork {
 
                     let raw_bytes = &buf[..len];
 
-                    // Noise Protocol: unwrap or pass through based on config
-                    let plain_bytes = if self.noise_required {
-                        match self.security.unwrap(peer_addr, raw_bytes).await {
-                            Some(b) => b,
-                            None => continue,
-                        }
-                    } else {
-                        match self.security.unwrap(peer_addr, raw_bytes).await {
-                            Some(b) => b,
-                            None => raw_bytes.to_vec(),
-                        }
-                    };
+                    // Noise Protocol: drive 3-step XX handshake automatically and decrypt
+                    // active transport payloads.
+                    let plain_bytes =
+                        match self.security.process_incoming(peer_addr, raw_bytes).await {
+                            IncomingAction::HandshakeReply { reply, flushed } => {
+                                let _ = self.socket.send_to(&reply, peer_addr).await;
+                                for msg in flushed {
+                                    let _ = self.socket.send_to(&msg, peer_addr).await;
+                                }
+                                continue;
+                            }
+                            IncomingAction::HandshakeComplete { flushed } => {
+                                for msg in flushed {
+                                    let _ = self.socket.send_to(&msg, peer_addr).await;
+                                }
+                                continue;
+                            }
+                            IncomingAction::Message(b) => b,
+                            IncomingAction::Invalid => {
+                                if self.noise_required {
+                                    continue;
+                                }
+                                raw_bytes.to_vec()
+                            }
+                        };
 
                     let envelope = match ProtocolParser::from_bytes(&plain_bytes) {
                         Ok(env) => env,
@@ -278,7 +320,35 @@ impl GossipNetwork {
         }
     }
 
-    /// Broadcast a signed message to all peers via UDP.
+    /// Send a signed message unicast to a single peer over Noise XX (or raw UDP
+    /// when `noise_required` is false and no Noise session is active).
+    pub async fn send_to(&self, peer: SocketAddr, mut data: AimpData) -> AimpResult<()> {
+        if data.ttl == 0 {
+            return Ok(());
+        }
+        data.ttl -= 1;
+
+        let signed_envelope = self.identity.sign(data)?;
+        let bytes_to_send = ProtocolParser::to_bytes(&signed_envelope)?;
+
+        if self.noise_required {
+            let (encrypted_to_send, _is_handshake) = self.security.wrap(peer, &bytes_to_send).await;
+            if !encrypted_to_send.is_empty() {
+                self.socket.send_to(&encrypted_to_send, peer).await?;
+            }
+        } else {
+            self.socket.send_to(&bytes_to_send, peer).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Broadcast a signed message to all configured unicast peers over Noise XX.
+    ///
+    /// Noise XX is a point-to-point 3-message handshake and cannot complete over
+    /// UDP `255.255.255.255`. When `peers` is non-empty, each peer receives a
+    /// Noise-protected unicast datagram. Raw UDP broadcast is only used as a
+    /// fallback when no peers are configured AND `noise_required` is false.
     pub async fn broadcast(&mut self, mut data: AimpData) -> AimpResult<()> {
         if data.ttl == 0 {
             return Ok(());
@@ -290,15 +360,30 @@ impl GossipNetwork {
 
         self.gossip_filter.insert(signed_envelope.signature);
 
-        let broadcast_addr: SocketAddr = format!("255.255.255.255:{}", self.port).parse().unwrap();
+        let peers = self.peers.read().await.clone();
+        if !peers.is_empty() {
+            for peer in peers {
+                if self.noise_required {
+                    let (encrypted_to_send, _is_handshake) =
+                        self.security.wrap(peer, &bytes_to_send).await;
+                    if !encrypted_to_send.is_empty() {
+                        let _ = self.socket.send_to(&encrypted_to_send, peer).await;
+                    }
+                } else {
+                    let _ = self.socket.send_to(&bytes_to_send, peer).await;
+                }
+            }
+            return Ok(());
+        }
 
-        let (encrypted_to_send, _is_handshake) =
-            self.security.wrap(broadcast_addr, &bytes_to_send).await;
-
-        if !encrypted_to_send.is_empty() {
-            self.socket
-                .send_to(&encrypted_to_send, broadcast_addr)
-                .await?;
+        if !self.noise_required {
+            let broadcast_addr: SocketAddr =
+                format!("255.255.255.255:{}", self.port).parse().unwrap();
+            self.socket.send_to(&bytes_to_send, broadcast_addr).await?;
+        } else if let Some(ref log) = self.log_tx {
+            let _ = log.try_send(crate::event::SystemEvent::Status(
+                "No unicast peers configured; skipping broadcast while Noise is required".into(),
+            ));
         }
 
         Ok(())

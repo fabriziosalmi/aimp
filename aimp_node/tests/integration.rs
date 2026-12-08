@@ -228,6 +228,7 @@ fn test_arena_allocation_and_soa_layout() {
     // Insert a node
     let node = DagNode {
         parents: smallvec::smallvec![],
+        origin_pubkey: [0u8; 32],
         signature: [0u8; 64],
         data_hash: SecurityFirewall::hash(b"test"),
         vclock: BTreeMap::new(),
@@ -253,6 +254,7 @@ fn test_arena_allocation_and_soa_layout() {
     for i in 0..100 {
         let n = DagNode {
             parents: smallvec::smallvec![],
+            origin_pubkey: [0u8; 32],
             signature: [0u8; 64],
             data_hash: SecurityFirewall::hash(&[i as u8]),
             vclock: BTreeMap::new(),
@@ -486,6 +488,7 @@ fn test_equivocation_detected_on_conflicting_mutations() {
 
     let node_a = DagNode {
         parents: smallvec::smallvec![],
+        origin_pubkey: [0u8; 32],
         signature: [0u8; 64],
         data_hash: SecurityFirewall::hash(b"payload-A"),
         vclock: vc.clone(),
@@ -495,6 +498,7 @@ fn test_equivocation_detected_on_conflicting_mutations() {
 
     let node_b = DagNode {
         parents: smallvec::smallvec![],
+        origin_pubkey: [0u8; 32],
         signature: [0u8; 64],
         data_hash: SecurityFirewall::hash(b"payload-B"), // DIFFERENT data
         vclock: vc,
@@ -528,6 +532,7 @@ fn test_equivocation_not_triggered_on_same_data() {
 
     let node_a = DagNode {
         parents: smallvec::smallvec![],
+        origin_pubkey: [0u8; 32],
         signature: [0u8; 64],
         data_hash: SecurityFirewall::hash(b"same-payload"),
         vclock: vc.clone(),
@@ -538,6 +543,7 @@ fn test_equivocation_not_triggered_on_same_data() {
     // Same data, same tick — NOT equivocation (idempotent delivery)
     let node_b = DagNode {
         parents: smallvec::smallvec![],
+        origin_pubkey: [0u8; 32],
         signature: [0u8; 64],
         data_hash: SecurityFirewall::hash(b"same-payload"), // SAME data
         vclock: vc,
@@ -552,33 +558,38 @@ fn test_equivocation_not_triggered_on_same_data() {
 
 #[test]
 fn test_denied_node_cannot_vote() {
-    let mut quorum = QuorumManager::new(2);
+    let mut quorum = QuorumManager::new(1);
+    let mallory = Identity::new();
+    let mallory_id = mallory.node_id();
 
-    // Create equivocation to get "mallory" denied
+    // Create equivocation to get Mallory denied
     let mut vc = BTreeMap::new();
-    vc.insert("mallory".to_string(), 1u64);
+    vc.insert(hex::encode(mallory_id), 1u64);
 
-    let node_a = DagNode {
-        parents: smallvec::smallvec![],
-        signature: [0u8; 64],
-        data_hash: SecurityFirewall::hash(b"data-1"),
-        vclock: vc.clone(),
-        evidence: None,
-    };
-    let node_b = DagNode {
-        parents: smallvec::smallvec![],
-        signature: [0u8; 64],
-        data_hash: SecurityFirewall::hash(b"data-2"),
-        vclock: vc,
-        evidence: None,
-    };
+    let node_a = DagNode::new_signed(
+        smallvec::smallvec![],
+        &mallory,
+        SecurityFirewall::hash(b"data-1"),
+        vc.clone(),
+        None,
+    );
+    let node_b = DagNode::new_signed(
+        smallvec::smallvec![],
+        &mallory,
+        SecurityFirewall::hash(b"data-2"),
+        vc,
+        None,
+    );
 
-    quorum.check_equivocation(&node_a, node_a.compute_hash());
-    quorum.check_equivocation(&node_b, node_b.compute_hash());
-    assert!(quorum.is_denied("mallory"));
+    assert!(quorum
+        .check_equivocation(&node_a, node_a.compute_hash())
+        .is_none());
+    assert!(quorum
+        .check_equivocation(&node_b, node_b.compute_hash())
+        .is_some());
+    assert!(quorum.is_denied_node(&mallory_id));
 
-    // Mallory tries to vote — rejected
-    let mallory_id = SecurityFirewall::hash(b"mallory"); // Use as node ID
+    // Mallory tries to vote — rejected even with threshold = 1
     let evidence = AiEvidence {
         prompt: "test prompt".to_string(),
         decision: "NORMAL".to_string(),
@@ -586,11 +597,7 @@ fn test_denied_node_cannot_vote() {
         timestamp: 1000,
     };
 
-    // Use "mallory" hex-encoded as origin for the deny check
-    // The observe function checks hex::encode(origin) against denied set
-    // We need the hex of mallory_id to match "mallory" — it won't, so let's test
-    // that the equivocation proof mechanism works end-to-end
     assert!(!quorum.observe(mallory_id, &evidence));
-    // Mallory's vote didn't count — prompt not verified with just 1 vote
+    assert_eq!(quorum.get_support_count("test prompt", "NORMAL"), 0);
     assert!(!quorum.is_verified("test prompt"));
 }

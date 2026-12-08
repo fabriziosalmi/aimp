@@ -1,5 +1,19 @@
 use crate::protocol::envelope::{AimpData, AimpEnvelope, NodeId};
+use std::path::Path;
 use thiserror::Error;
+
+/// Domain separation context for deriving the Noise X25519 static secret
+/// from the 32-byte Ed25519 master seed.
+const NOISE_STATIC_KDF_CONTEXT: &str = "aimp v2 noise static x25519 key";
+
+/// Domain separation context for deriving input key material for encrypted
+/// at-rest storage (`PersistentStore`) from the 32-byte Ed25519 master seed.
+const STORAGE_IKM_KDF_CONTEXT: &str = "aimp v2 persistent store ikm";
+
+fn derive_noise_static_secret(seed: &[u8; 32]) -> x25519_dalek::StaticSecret {
+    let derived = blake3::derive_key(NOISE_STATIC_KDF_CONTEXT, seed);
+    x25519_dalek::StaticSecret::from(derived)
+}
 
 /// Errors that can occur during cryptographic operations.
 #[derive(Error, Debug)]
@@ -54,7 +68,7 @@ mod backend {
         fn build_from(signing_key: SigningKey) -> Self {
             let verifying_key = signing_key.verifying_key();
             let secret_bytes = signing_key.to_bytes();
-            let noise_static_secret = x25519_dalek::StaticSecret::from(secret_bytes);
+            let noise_static_secret = derive_noise_static_secret(&secret_bytes);
             let noise_static_public = x25519_dalek::PublicKey::from(&noise_static_secret);
             Self {
                 signing_key,
@@ -62,6 +76,55 @@ mod backend {
                 noise_static_secret,
                 noise_static_public,
             }
+        }
+
+        /// Derive domain-separated input key material for encrypted at-rest storage.
+        /// Never reuses the raw Ed25519 seed or the Noise static secret.
+        pub fn storage_key_material(&self) -> [u8; 32] {
+            blake3::derive_key(STORAGE_IKM_KDF_CONTEXT, &self.secret_bytes())
+        }
+
+        /// Load a persisted 32-byte Ed25519 seed from `path`, or generate and
+        /// persist a new identity with 0600 permissions on Unix.
+        pub fn load_or_create<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
+            let path = path.as_ref();
+            if path.exists() {
+                let bytes = std::fs::read(path)?;
+                if bytes.len() != 32 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Invalid identity key length: {} (expected 32)", bytes.len()),
+                    ));
+                }
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&bytes);
+                return Ok(Self::from_secret_bytes(seed));
+            }
+
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let identity = Self::new();
+            let seed = identity.secret_bytes();
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)?;
+                file.write_all(&seed)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(path, &seed)?;
+            }
+            Ok(identity)
         }
 
         pub fn node_id(&self) -> NodeId {
@@ -122,7 +185,7 @@ mod backend {
             let mut public_key_bytes = [0u8; 32];
             public_key_bytes.copy_from_slice(key_pair.public_key().as_ref());
 
-            let noise_static_secret = x25519_dalek::StaticSecret::from(secret);
+            let noise_static_secret = derive_noise_static_secret(&secret);
             let noise_static_public = x25519_dalek::PublicKey::from(&noise_static_secret);
 
             Self {
@@ -132,6 +195,55 @@ mod backend {
                 noise_static_secret,
                 noise_static_public,
             }
+        }
+
+        /// Derive domain-separated input key material for encrypted at-rest storage.
+        /// Never reuses the raw Ed25519 seed or the Noise static secret.
+        pub fn storage_key_material(&self) -> [u8; 32] {
+            blake3::derive_key(STORAGE_IKM_KDF_CONTEXT, &self.seed)
+        }
+
+        /// Load a persisted 32-byte Ed25519 seed from `path`, or generate and
+        /// persist a new identity with 0600 permissions on Unix.
+        pub fn load_or_create<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
+            let path = path.as_ref();
+            if path.exists() {
+                let bytes = std::fs::read(path)?;
+                if bytes.len() != 32 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Invalid identity key length: {} (expected 32)", bytes.len()),
+                    ));
+                }
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&bytes);
+                return Ok(Self::from_secret_bytes(seed));
+            }
+
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let identity = Self::new();
+            let seed = identity.secret_bytes();
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)?;
+                file.write_all(&seed)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(path, &seed)?;
+            }
+            Ok(identity)
         }
 
         /// Return the 32-byte raw Ed25519 secret seed. Treat it as
