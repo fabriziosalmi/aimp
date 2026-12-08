@@ -34,6 +34,7 @@ mod backend {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
     use rand::rngs::OsRng;
+    use rand::RngCore;
 
     pub struct Identity {
         signing_key: SigningKey,
@@ -44,9 +45,11 @@ mod backend {
 
     impl Identity {
         pub fn new() -> Self {
-            let mut csprng = OsRng;
-            let signing_key = SigningKey::generate(&mut csprng);
-            Self::build_from(signing_key)
+            // A 32-byte seed from the OS, which is what `SigningKey::generate` draws. That
+            // function takes a rand_core 0.10 RNG on ed25519-dalek 3, and `rand` here is 0.8.
+            let mut seed = [0u8; 32];
+            OsRng.fill_bytes(&mut seed);
+            Self::from_secret_bytes(seed)
         }
 
         /// Reconstruct an Identity from a 32-byte Ed25519 secret seed.

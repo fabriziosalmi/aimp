@@ -19,8 +19,10 @@ serde_repr = "0.1"      # Force integer enums
 serde_bytes = "0.11"    # Force Bin format for [u8; N]
 
 # 3. CRYPTOGRAPHY & HASHING: Zero-Trust and Merkle-DAG hashes
-ed25519-dalek = { version = "2.1", features = ["rand_core", "serde"] }
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+# 3.x is on curve25519-dalek 5 (4.x has RUSTSEC-2026-0620). `rand_core` is not enabled: on 3.x
+# it is rand_core 0.10, and the key is built from an OS seed instead (crypto/identity.rs).
+ed25519-dalek = { version = "3", features = ["serde"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 ring = { version = "0.17", optional = true }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
@@ -52,7 +54,10 @@ thiserror = "1.0"       # Elegant, zero-panic error handling
 # GHSA-2gh3-rmm4-6rq5 (uncontrolled recursion), and nothing here uses it.
 prometheus = { version = "0.13", default-features = false }
 once_cell = "1.18"      # Global metrics initialization
-snow = "0.9"            # Noise Protocol for encrypted hot-path
+# Noise Protocol for the encrypted hot path. Only the primitives of the one pattern in use,
+# Noise_XX_25519_ChaChaPoly_BLAKE2s (network/security.rs): the default set adds AES-GCM, whose
+# aes 0.9 needs Rust 1.89, and SHA-2.
+snow = { version = "0.10", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
 
 # 8. NODE APPLICATION ONLY (feature `cli`, on by default)
 # These belong to the aimp_node BINARY — terminal dashboard, argument parsing,
