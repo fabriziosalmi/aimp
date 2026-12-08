@@ -581,8 +581,12 @@ fn test_denied_node_cannot_vote() {
         None,
     );
 
-    assert!(quorum.check_equivocation(&node_a, node_a.compute_hash()).is_none());
-    assert!(quorum.check_equivocation(&node_b, node_b.compute_hash()).is_some());
+    assert!(quorum
+        .check_equivocation(&node_a, node_a.compute_hash())
+        .is_none());
+    assert!(quorum
+        .check_equivocation(&node_b, node_b.compute_hash())
+        .is_some());
     assert!(quorum.is_denied_node(&mallory_id));
 
     // Mallory tries to vote — rejected even with threshold = 1

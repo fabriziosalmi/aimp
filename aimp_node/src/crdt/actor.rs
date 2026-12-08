@@ -129,12 +129,9 @@ impl CrdtActor {
                 } => {
                     let gc_was_pending = self.engine.mutations_since_gc
                         >= self.engine.gc_threshold.saturating_sub(1);
-                    let hash = self.engine.append_signed_mutation(
-                        &identity,
-                        data_hash,
-                        vclock,
-                        evidence,
-                    );
+                    let hash = self
+                        .engine
+                        .append_signed_mutation(&identity, data_hash, vclock, evidence);
 
                     if gc_was_pending && self.engine.mutations_since_gc == 0 {
                         let root = self.engine.get_merkle_root();

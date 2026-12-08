@@ -152,7 +152,10 @@ async fn noise_handshake_error_invalidates_session_fail_closed() {
     let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
 
     // Feed garbage handshake payload to responder: must return None and mark session Invalid.
-    assert!(responder.unwrap(peer, b"not-a-valid-noise-handshake").await.is_none());
+    assert!(responder
+        .unwrap(peer, b"not-a-valid-noise-handshake")
+        .await
+        .is_none());
 
     // Subsequent valid initiator handshake message for the same peer cannot reuse
     // the poisoned HandshakeState while the session is marked Invalid.
@@ -190,8 +193,14 @@ fn identity_domain_separates_ed25519_noise_and_storage_keys() {
     let raw_seed = id1.secret_bytes();
     let noise_bytes = id1.noise_static_secret.to_bytes();
     let storage_ikm = id1.storage_key_material();
-    assert_ne!(noise_bytes, raw_seed, "Noise static key must not equal raw Ed25519 seed");
-    assert_ne!(storage_ikm, raw_seed, "Storage IKM must not equal raw Ed25519 seed");
+    assert_ne!(
+        noise_bytes, raw_seed,
+        "Noise static key must not equal raw Ed25519 seed"
+    );
+    assert_ne!(
+        storage_ikm, raw_seed,
+        "Storage IKM must not equal raw Ed25519 seed"
+    );
     assert_ne!(
         storage_ikm, noise_bytes,
         "Storage IKM must be domain-separated from Noise static key"
@@ -200,10 +209,7 @@ fn identity_domain_separates_ed25519_noise_and_storage_keys() {
 
 #[test]
 fn persistent_identity_decrypts_store_across_restarts() {
-    let dir = std::env::temp_dir().join(format!(
-        "aimp-hardening-test-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("aimp-hardening-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let key_path = dir.join("identity.key");
 
@@ -241,8 +247,8 @@ fn persistent_identity_decrypts_store_across_restarts() {
         assert_eq!(mode, 0o600, "identity.key must have 0600 permissions");
     }
 
-    let store2 = PersistentStore::open(&dir, id_boot2.storage_key_material())
-        .expect("open store boot 2");
+    let store2 =
+        PersistentStore::open(&dir, id_boot2.storage_key_material()).expect("open store boot 2");
     let loaded = store2
         .load_node(&node_hash)
         .expect("decrypt node")
@@ -327,13 +333,11 @@ async fn unicast_noise_xx_handshake_and_delta_sync_end_to_end() {
     .expect("broadcast ping");
 
     // Step 2: Node B receives decrypted Ping(root_a), sends SyncReq(heads_b) to addr_a.
-    let (ping_env, from_a) = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        env_rx_b.recv(),
-    )
-    .await
-    .expect("timed out waiting for Ping over Noise XX")
-    .expect("channel closed");
+    let (ping_env, from_a) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), env_rx_b.recv())
+            .await
+            .expect("timed out waiting for Ping over Noise XX")
+            .expect("channel closed");
     assert_eq!(ping_env.data.op, OpCode::Ping);
     assert_eq!(ping_env.data.origin_pubkey, id_a.node_id());
     match Payload::decode(ping_env.data.op, &ping_env.data.payload) {
@@ -357,13 +361,11 @@ async fn unicast_noise_xx_handshake_and_delta_sync_end_to_end() {
     .expect("send SyncReq");
 
     // Step 3: Node A receives SyncReq, responds with SyncRes(deltas) over active Noise transport.
-    let (req_env, from_b) = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        env_rx_a.recv(),
-    )
-    .await
-    .expect("timed out waiting for SyncReq over Noise XX")
-    .expect("channel closed");
+    let (req_env, from_b) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), env_rx_a.recv())
+            .await
+            .expect("timed out waiting for SyncReq over Noise XX")
+            .expect("channel closed");
     assert_eq!(req_env.data.op, OpCode::SyncReq);
     let remote_heads = match Payload::decode(req_env.data.op, &req_env.data.payload) {
         Payload::SyncRequest(h) => h,
@@ -387,13 +389,10 @@ async fn unicast_noise_xx_handshake_and_delta_sync_end_to_end() {
     .expect("send SyncRes");
 
     // Step 4: Node B receives SyncRes, merges signed DagNode, and converges to root_a.
-    let (res_env, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        env_rx_b.recv(),
-    )
-    .await
-    .expect("timed out waiting for SyncRes over Noise XX")
-    .expect("channel closed");
+    let (res_env, _) = tokio::time::timeout(std::time::Duration::from_secs(3), env_rx_b.recv())
+        .await
+        .expect("timed out waiting for SyncRes over Noise XX")
+        .expect("channel closed");
     assert_eq!(res_env.data.op, OpCode::SyncRes);
     let nodes = match Payload::decode(res_env.data.op, &res_env.data.payload) {
         Payload::SyncResponse(n) => n,

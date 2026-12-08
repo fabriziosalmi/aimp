@@ -232,29 +232,29 @@ impl GossipNetwork {
 
                     // Noise Protocol: drive 3-step XX handshake automatically and decrypt
                     // active transport payloads.
-                    let plain_bytes = match self.security.process_incoming(peer_addr, raw_bytes).await
-                    {
-                        IncomingAction::HandshakeReply { reply, flushed } => {
-                            let _ = self.socket.send_to(&reply, peer_addr).await;
-                            for msg in flushed {
-                                let _ = self.socket.send_to(&msg, peer_addr).await;
-                            }
-                            continue;
-                        }
-                        IncomingAction::HandshakeComplete { flushed } => {
-                            for msg in flushed {
-                                let _ = self.socket.send_to(&msg, peer_addr).await;
-                            }
-                            continue;
-                        }
-                        IncomingAction::Message(b) => b,
-                        IncomingAction::Invalid => {
-                            if self.noise_required {
+                    let plain_bytes =
+                        match self.security.process_incoming(peer_addr, raw_bytes).await {
+                            IncomingAction::HandshakeReply { reply, flushed } => {
+                                let _ = self.socket.send_to(&reply, peer_addr).await;
+                                for msg in flushed {
+                                    let _ = self.socket.send_to(&msg, peer_addr).await;
+                                }
                                 continue;
                             }
-                            raw_bytes.to_vec()
-                        }
-                    };
+                            IncomingAction::HandshakeComplete { flushed } => {
+                                for msg in flushed {
+                                    let _ = self.socket.send_to(&msg, peer_addr).await;
+                                }
+                                continue;
+                            }
+                            IncomingAction::Message(b) => b,
+                            IncomingAction::Invalid => {
+                                if self.noise_required {
+                                    continue;
+                                }
+                                raw_bytes.to_vec()
+                            }
+                        };
 
                     let envelope = match ProtocolParser::from_bytes(&plain_bytes) {
                         Ok(env) => env,
@@ -332,8 +332,7 @@ impl GossipNetwork {
         let bytes_to_send = ProtocolParser::to_bytes(&signed_envelope)?;
 
         if self.noise_required {
-            let (encrypted_to_send, _is_handshake) =
-                self.security.wrap(peer, &bytes_to_send).await;
+            let (encrypted_to_send, _is_handshake) = self.security.wrap(peer, &bytes_to_send).await;
             if !encrypted_to_send.is_empty() {
                 self.socket.send_to(&encrypted_to_send, peer).await?;
             }
