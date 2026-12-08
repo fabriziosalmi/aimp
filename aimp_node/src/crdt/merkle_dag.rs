@@ -1,10 +1,15 @@
 use crate::config;
 use crate::crdt::arena::DagArena;
-use crate::protocol::Hash32;
+use crate::crypto::Identity;
+use crate::protocol::{Hash32, NodeId};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
+
+/// Domain separation prefix for signing `DagNode` payloads.
+const DAG_NODE_SIG_DOMAIN: &[u8] = b"aimp.dag_node.sig.v1";
 
 /// Cryptographic evidence of an AI inference decision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,7 +25,9 @@ pub struct AiEvidence {
 pub struct DagNode {
     pub parents: SmallVec<[Hash32; 2]>, // Causal links (stack-allocated for ≤2 parents)
     #[serde(with = "serde_bytes")]
-    pub signature: [u8; 64], // Cryptographic proof of origin
+    pub origin_pubkey: NodeId, // Ed25519 public key of the authoring node
+    #[serde(with = "serde_bytes")]
+    pub signature: [u8; 64], // Ed25519 signature over `signing_digest()`
     #[serde(with = "serde_bytes")]
     pub data_hash: Hash32, // Deterministic payload hash
     pub vclock: BTreeMap<String, u64>,  // Structural causality
@@ -28,6 +35,70 @@ pub struct DagNode {
 }
 
 impl DagNode {
+    /// Construct and sign a `DagNode` with the given `Identity`.
+    pub fn new_signed(
+        parents: SmallVec<[Hash32; 2]>,
+        identity: &Identity,
+        data_hash: Hash32,
+        vclock: BTreeMap<String, u64>,
+        evidence: Option<AiEvidence>,
+    ) -> Self {
+        let mut node = Self {
+            parents,
+            origin_pubkey: identity.node_id(),
+            signature: [0u8; 64],
+            data_hash,
+            vclock,
+            evidence,
+        };
+        let digest = node.signing_digest();
+        node.signature = identity.sign_bytes(&digest);
+        node
+    }
+
+    /// Compute the canonical domain-separated digest covered by `self.signature`.
+    /// Covers all fields except `signature`.
+    pub fn signing_digest(&self) -> Hash32 {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(DAG_NODE_SIG_DOMAIN);
+        hasher.update(&(self.parents.len() as u32).to_le_bytes());
+        for p in &self.parents {
+            hasher.update(p);
+        }
+        hasher.update(&self.origin_pubkey);
+        hasher.update(&self.data_hash);
+        hasher.update(&(self.vclock.len() as u32).to_le_bytes());
+        for (key, val) in &self.vclock {
+            hasher.update(&(key.len() as u32).to_le_bytes());
+            hasher.update(key.as_bytes());
+            hasher.update(&val.to_le_bytes());
+        }
+        if let Some(ref evidence) = self.evidence {
+            hasher.update(&[1u8]);
+            hasher.update(&(evidence.prompt.len() as u32).to_le_bytes());
+            hasher.update(evidence.prompt.as_bytes());
+            hasher.update(&(evidence.decision.len() as u32).to_le_bytes());
+            hasher.update(evidence.decision.as_bytes());
+            hasher.update(&evidence.model_hash);
+            hasher.update(&evidence.timestamp.to_le_bytes());
+        } else {
+            hasher.update(&[0u8]);
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    /// Verify that `self.signature` is a valid Ed25519 signature by `self.origin_pubkey`
+    /// over `self.signing_digest()`.
+    pub fn verify_signature(&self) -> bool {
+        let pubkey = match VerifyingKey::from_bytes(&self.origin_pubkey) {
+            Ok(k) => k,
+            Err(_) => return false,
+        };
+        let sig = Signature::from_bytes(&self.signature);
+        let digest = self.signing_digest();
+        pubkey.verify(&digest, &sig).is_ok()
+    }
+
     /// Compute the content hash using streaming BLAKE3 (zero Vec allocation).
     pub fn compute_hash(&self) -> Hash32 {
         let mut hasher = blake3::Hasher::new();
@@ -38,6 +109,7 @@ impl DagNode {
         for p in &self.parents {
             hasher.update(p);
         }
+        hasher.update(&self.origin_pubkey);
         hasher.update(&self.signature);
         hasher.update(&self.data_hash);
 
@@ -99,6 +171,24 @@ impl MerkleCrdtEngine {
         self.heads_soa = self.heads.iter().copied().collect();
     }
 
+    /// Append a cryptographically signed mutation to the DAG.
+    ///
+    /// Signs the full `DagNode` (including the selected `parents`) with `identity`
+    /// so receiving peers can independently verify authorship during `Merge`.
+    pub fn append_signed_mutation(
+        &mut self,
+        identity: &Identity,
+        data_hash: Hash32,
+        vclock: BTreeMap<String, u64>,
+        evidence: Option<AiEvidence>,
+    ) -> Hash32 {
+        let parents: SmallVec<[Hash32; 2]> = self.heads.iter().copied().collect();
+        let node = DagNode::new_signed(parents, identity, data_hash, vclock, evidence);
+        self.insert_local_node(node)
+    }
+
+    /// Append a raw mutation (used by local benchmarks and unit tests without a signing key).
+    /// Prefer [`Self::append_signed_mutation`] for any node replicated over the network.
     pub fn append_mutation(
         &mut self,
         data_hash: Hash32,
@@ -110,12 +200,17 @@ impl MerkleCrdtEngine {
 
         let node = DagNode {
             parents,
+            origin_pubkey: [0u8; 32],
             signature,
             data_hash,
             vclock,
             evidence,
         };
 
+        self.insert_local_node(node)
+    }
+
+    fn insert_local_node(&mut self, node: DagNode) -> Hash32 {
         let hash = node.compute_hash();
 
         // Update heads: remove parents, add new node
@@ -266,6 +361,7 @@ mod tests {
 
             let node = DagNode {
                 parents: SmallVec::new(),
+                origin_pubkey: [0u8; 32],
                 signature: sig,
                 data_hash,
                 vclock,
@@ -305,8 +401,8 @@ mod tests {
             vclocks[0].insert("a".to_string(), 1);
             vclocks[1].insert("b".to_string(), 1);
 
-            let node1 = DagNode { parents: SmallVec::new(), signature: sig1, data_hash: data1, vclock: vclocks[0].clone(), evidence: None };
-            let node2 = DagNode { parents: SmallVec::new(), signature: sig2, data_hash: data2, vclock: vclocks[1].clone(), evidence: None };
+            let node1 = DagNode { parents: SmallVec::new(), origin_pubkey: [0u8; 32], signature: sig1, data_hash: data1, vclock: vclocks[0].clone(), evidence: None };
+            let node2 = DagNode { parents: SmallVec::new(), origin_pubkey: [0u8; 32], signature: sig2, data_hash: data2, vclock: vclocks[1].clone(), evidence: None };
 
             let h1 = node1.compute_hash();
             let h2 = node2.compute_hash();

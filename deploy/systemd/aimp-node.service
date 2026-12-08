@@ -10,7 +10,7 @@ User=aimp
 Group=aimp
 
 # Binary location (cross-compiled static binary)
-ExecStart=/usr/local/bin/aimp_node --port 1337 --name %H
+ExecStart=/usr/local/bin/aimp_node --headless --port 1337 --name %H
 
 # Working directory for persistent state (redb) and rules
 WorkingDirectory=/var/lib/aimp

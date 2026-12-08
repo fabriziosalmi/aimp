@@ -56,12 +56,46 @@ impl QuorumManager {
     /// but with different data_hash. This is cryptographic proof of Byzantine
     /// behavior — the node intentionally forked its causal history.
     ///
+    /// When `node.origin_pubkey` is non-zero (signed DAG nodes), equivocation is
+    /// scoped strictly to the authenticated author's own tick, preventing a peer
+    /// from framing an honest node by inserting another node's key in its vclock.
+    ///
     /// Returns `Some(proof)` if equivocation is detected, `None` if clean.
     pub fn check_equivocation(
         &mut self,
         node: &DagNode,
         node_hash: Hash32,
     ) -> Option<EquivocationProof> {
+        if node.origin_pubkey != [0u8; 32] {
+            let origin_hex = hex::encode(node.origin_pubkey);
+            if self.denied.contains(&origin_hex) {
+                return None;
+            }
+            let tick = node
+                .vclock
+                .get(&origin_hex)
+                .or_else(|| node.vclock.get(&origin_hex[..8]))
+                .copied()?;
+
+            let key = (origin_hex.clone(), tick);
+            if let Some((prev_data_hash, prev_node_hash)) = self.observed_ticks.get(&key) {
+                if *prev_data_hash != node.data_hash {
+                    let proof = EquivocationProof {
+                        origin: origin_hex.clone(),
+                        tick,
+                        hash_a: *prev_node_hash,
+                        hash_b: node_hash,
+                    };
+                    self.denied.insert(origin_hex);
+                    self.equivocation_proofs.push(proof.clone());
+                    return Some(proof);
+                }
+            } else {
+                self.observed_ticks.insert(key, (node.data_hash, node_hash));
+            }
+            return None;
+        }
+
         for (origin, &tick) in &node.vclock {
             // Skip already-denied origins
             if self.denied.contains(origin) {
@@ -89,9 +123,14 @@ impl QuorumManager {
         None
     }
 
-    /// Check if an origin is on the deny list.
+    /// Check if an origin (by hex string or legacy vclock key) is on the deny list.
     pub fn is_denied(&self, origin: &str) -> bool {
         self.denied.contains(origin)
+    }
+
+    /// Check if a NodeId is on the deny list.
+    pub fn is_denied_node(&self, origin: &[u8; 32]) -> bool {
+        self.denied.contains(&hex::encode(origin))
     }
 
     /// Return the deny list (for protocol-level isolation).

@@ -61,15 +61,22 @@ async fn main() -> aimp_node::AimpResult<()> {
 
     let port = args.port; // Override cfg with CLI if provided
 
-    // 1. Initial Identity & Systems
-    let identity = Arc::new(Identity::new());
+    // 1. Persistent Identity (load existing seed or generate and persist with 0600 perms)
+    let identity = Arc::new(
+        Identity::load_or_create("./aimp_state/identity.key").unwrap_or_else(|e| {
+            eprintln!(
+                "⚠️ WARNING: Could not persist identity key: {}. Using ephemeral identity.",
+                e
+            );
+            Identity::new()
+        }),
+    );
     let my_pubkey_hex = hex::encode(identity.node_id());
     // 2. Logging Channel (Required for system observability)
     let (log_tx, log_rx) = mpsc::channel::<SystemEvent>(cfg.network_log_capacity);
 
-    // 3. Systems: CRDT Actor Initialization with Persistence
-    let store = match PersistentStore::open("./aimp_state", identity.noise_static_secret.to_bytes())
-    {
+    // 3. Systems: CRDT Actor Initialization with Persistence (domain-separated storage key)
+    let store = match PersistentStore::open("./aimp_state", identity.storage_key_material()) {
         Ok(s) => Some(s),
         Err(e) => {
             eprintln!(
@@ -356,49 +363,36 @@ async fn handle_infer(data: AimpData, state: Arc<NodeState>) {
             let data_hash =
                 aimp_node::crypto::SecurityFirewall::hash(deterministic_json.as_bytes());
 
-            // Create the signature for the new mutation
-            if let Ok(sig_result) = state.identity.sign(data.clone()) {
-                // Causal Continuity: Increment and inject local clock
-                let current_tick = state
-                    .node_clock
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                    + 1;
-                let mut vclock = BTreeMap::new();
-                vclock.insert(
-                    hex::encode(state.identity.node_id())[..8].to_string(),
-                    current_tick,
-                );
+            // Causal Continuity: Increment and inject local clock keyed by full origin pubkey hex
+            let current_tick = state
+                .node_clock
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            let mut vclock = BTreeMap::new();
+            vclock.insert(hex::encode(state.identity.node_id()), current_tick);
 
-                // Construct AiEvidence for auditable trail
-                let evidence = crate::crdt::merkle_dag::AiEvidence {
-                    prompt: prompt.clone(),
-                    decision: deterministic_json.clone(),
-                    model_hash: state.decision_engine.get_engine_hash(),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs(),
-                };
+            // Construct AiEvidence for auditable trail
+            let evidence = crate::crdt::merkle_dag::AiEvidence {
+                prompt: prompt.clone(),
+                decision: deterministic_json.clone(),
+                model_hash: state.decision_engine.get_engine_hash(),
+                timestamp: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            };
 
-                state
-                    .crdt_handle
-                    .append_mutation(data_hash, sig_result.signature, vclock, Some(evidence))
-                    .await;
-                let _ = state
-                    .log_tx
-                    .send(SystemEvent::MutationCommitted {
-                        hash: hex::encode(data_hash),
-                        author: hex::encode(state.identity.node_id())[..8].to_string(),
-                    })
-                    .await;
-            } else {
-                let _ = state
-                    .log_tx
-                    .send(SystemEvent::Status(
-                        "[ERROR] Failed to sign mutation".into(),
-                    ))
-                    .await;
-            }
+            state
+                .crdt_handle
+                .append_signed_mutation(state.identity.clone(), data_hash, vclock, Some(evidence))
+                .await;
+            let _ = state
+                .log_tx
+                .send(SystemEvent::MutationCommitted {
+                    hash: hex::encode(data_hash),
+                    author: hex::encode(state.identity.node_id())[..8].to_string(),
+                })
+                .await;
         } else {
             let _ = state
                 .log_tx

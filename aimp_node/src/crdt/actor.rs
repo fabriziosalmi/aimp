@@ -1,18 +1,27 @@
 use crate::crdt::gc::EpochManager;
 use crate::crdt::merkle_dag::{DagNode, MerkleCrdtEngine};
 use crate::crdt::PersistentStore;
+use crate::crypto::Identity;
 use crate::event::metrics::GLOBAL_METRICS;
 use crate::protocol::Hash32;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 /// Messages handled by the CrdtActor
-#[derive(Debug)]
 pub enum CrdtMsg {
-    /// Append a new mutation to the DAG
+    /// Append a new mutation to the DAG (unsigned/legacy)
     Append {
         data_hash: Hash32,
         signature: [u8; 64],
+        vclock: BTreeMap<String, u64>,
+        evidence: Option<crate::crdt::merkle_dag::AiEvidence>,
+        resp: oneshot::Sender<Hash32>,
+    },
+    /// Append a cryptographically signed mutation to the DAG
+    AppendSigned {
+        identity: Arc<Identity>,
+        data_hash: Hash32,
         vclock: BTreeMap<String, u64>,
         evidence: Option<crate::crdt::merkle_dag::AiEvidence>,
         resp: oneshot::Sender<Hash32>,
@@ -109,9 +118,53 @@ impl CrdtActor {
                     GLOBAL_METRICS.dag_size.set(self.engine.arena.len() as f64);
                     let _ = resp.send(hash);
                 }
+                CrdtMsg::AppendSigned {
+                    identity,
+                    data_hash,
+                    vclock,
+                    evidence,
+                    resp,
+                } => {
+                    let gc_was_pending = self.engine.mutations_since_gc
+                        >= self.engine.gc_threshold.saturating_sub(1);
+                    let hash = self.engine.append_signed_mutation(
+                        &identity,
+                        data_hash,
+                        vclock,
+                        evidence,
+                    );
+
+                    if gc_was_pending && self.engine.mutations_since_gc == 0 {
+                        let root = self.engine.get_merkle_root();
+                        self.epochs.finalize_epoch(root);
+                        if let Some(ref tx) = self.log_tx {
+                            let _ = tx.try_send(crate::event::SystemEvent::GarbageCollection {
+                                nodes_pruned: 0,
+                                remaining: self.engine.arena.len(),
+                            });
+                        }
+                    }
+
+                    GLOBAL_METRICS.mutation_count.inc();
+                    GLOBAL_METRICS.dag_size.set(self.engine.arena.len() as f64);
+                    let _ = resp.send(hash);
+                }
                 CrdtMsg::Merge { nodes, resp } => {
                     let mut added = 0;
                     for node in nodes {
+                        // Zero-trust gate: reject any DagNode whose Ed25519 signature
+                        // does not verify against its declared `origin_pubkey`.
+                        if !node.verify_signature() {
+                            if let Some(ref tx) = self.log_tx {
+                                let _ = tx.try_send(crate::event::SystemEvent::SecurityDrop {
+                                    peer: hex::encode(&node.origin_pubkey[..4]),
+                                    reason: "Rejected DagNode with invalid Ed25519 signature"
+                                        .into(),
+                                });
+                            }
+                            continue;
+                        }
+
                         let hash = node.compute_hash();
                         if !self.engine.arena.contains(&hash) {
                             // Equivocation detection: check for conflicting mutations
@@ -133,10 +186,7 @@ impl CrdtActor {
 
                             // Process Evidence for Quorum (rejected if origin is denied)
                             if let Some(ref evidence) = node.evidence {
-                                if self
-                                    .quorum
-                                    .observe(node.signature[..32].try_into().unwrap(), evidence)
-                                {
+                                if self.quorum.observe(node.origin_pubkey, evidence) {
                                     if let Some(ref tx) = self.log_tx {
                                         let _ =
                                             tx.try_send(crate::event::SystemEvent::AiInference {
@@ -216,6 +266,27 @@ impl CrdtHandle {
             .send(CrdtMsg::Append {
                 data_hash,
                 signature,
+                vclock,
+                evidence,
+                resp: tx,
+            })
+            .await;
+        rx.await.expect("Actor died")
+    }
+
+    pub async fn append_signed_mutation(
+        &self,
+        identity: Arc<Identity>,
+        data_hash: Hash32,
+        vclock: BTreeMap<String, u64>,
+        evidence: Option<crate::crdt::merkle_dag::AiEvidence>,
+    ) -> Hash32 {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .tx
+            .send(CrdtMsg::AppendSigned {
+                identity,
+                data_hash,
                 vclock,
                 evidence,
                 resp: tx,

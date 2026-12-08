@@ -93,6 +93,8 @@ impl SessionManager {
                     buf.truncate(n);
                     return (buf, true);
                 }
+                // Fail closed: never reuse a HandshakeState after a write error.
+                session.state = SecureState::Invalid;
                 (vec![], true)
             }
             SecureState::Invalid => (vec![], false),
@@ -127,6 +129,9 @@ impl SessionManager {
                     }
                     return Some(buf[..n].to_vec());
                 }
+                // Fail closed: invalidate and drop the session on any handshake
+                // read error so a poisoned HandshakeState can never be reused.
+                session.state = SecureState::Invalid;
                 None
             }
             SecureState::Active(transport) => {
@@ -144,7 +149,7 @@ impl SessionManager {
 
 impl SecureSession {
     pub fn new_initiator(identity: &Identity, peer_addr: SocketAddr) -> Self {
-        let builder = Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE3".parse().unwrap());
+        let builder = Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE2s".parse().unwrap());
         let static_key = identity.noise_static_secret.to_bytes();
         let handshake = builder
             .local_private_key(&static_key)
@@ -159,7 +164,7 @@ impl SecureSession {
     }
 
     pub fn new_responder(identity: &Identity, peer_addr: SocketAddr) -> Self {
-        let builder = Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE3".parse().unwrap());
+        let builder = Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE2s".parse().unwrap());
         let static_key = identity.noise_static_secret.to_bytes();
         let handshake = builder
             .local_private_key(&static_key)
