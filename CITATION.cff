@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+type: software
+message: "If you use aimp in research, benchmarks, or production documentation, please cite it as below."
+title: "aimp"
+abstract: "A serverless networking protocol designed for resilient state synchronization between autonomous agents in fragmented, low-bandwidth networks"
+authors:
+  - family-names: "Salmi"
+    given-names: "Fabrizio"
+    alias: "fabriziosalmi"
+repository-code: "https://github.com/fabriziosalmi/aimp"
+url: "https://github.com/fabriziosalmi/aimp"
+license: "MIT"
+version: "0.6.0"
+date-released: "2026-12-08"
+keywords:
+  - "ai-agents"
+  - "distributed-systems"
+  - "networking"
+  - "protocol"
+  - "rust"
+  - "artificial-intelligence"
+  - "llm"
+  - "developer-tools"
+  - "open-source"
